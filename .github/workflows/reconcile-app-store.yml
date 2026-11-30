@@ -36,16 +36,23 @@ jobs:
           client-id: ${{ vars.BOT_RELEASE_CLIENT_ID }}
           private-key: ${{ secrets.BOT_RELEASE_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
+      # The caller's history and tags let the monitor record a live version that was
+      # shipped by hand. Nothing from this checkout is executed.
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/checkout@v6
         with:
           repository: VeamStudios/.github
           token: ${{ steps.token.outputs.token }}
+          path: .release-ledger-shared
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
           node-version: '24'
       - name: Verify exact App Store builds
-        run: node .github/actions/release-ledger/monitor-store.js
+        run: node .release-ledger-shared/.github/actions/release-ledger/monitor-store.js
         env:
           INPUT_TARGET: ${{ inputs.target }}
           INPUT_BUNDLE_ID: ${{ inputs.bundle_id }}

@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { observeStore, monitor } = require('./monitor-store');
+const { observeStore, monitor, discoverLive } = require('./monitor-store');
 const { hash, rich, text, deployedBaseline } = require('./record');
 
 const manifest = { version: 'v1.2.3', build: '123', commit: 'a'.repeat(40) };
@@ -496,4 +496,49 @@ test('a genuine lookup failure with retained supersession proof is typed as erro
   assert.deepEqual(failed.superseded, terminal.superseded);
   assert.equal(failed.verificationStatus, 'error');
   assert.equal(failed.verificationError, 'HTTP 503');
+});
+
+// Real SAP iOS states from 30 Nov 2026: 10.9.1 shipped from Xcode, ledger newest 10.7.3, GitHub release
+// 10.9.1.1 first created against main (still 10.9.0), then moved to the archived commit.
+function liveFixture(versionString = '10.9.1', build = '1') {
+  return { findAppByBundleId: async () => ({ id: 'app', attributes: { bundleId: 'com.veamstudios.iaudit' } }), get: async (path, params, validate = x => x) => {
+    // Two pages, the live version on the second, as an app with a long version history returns.
+    if (path === '/apps/app/appStoreVersions' && !params.cursor) return validate({ data: [{ id: 'old', attributes: { versionString: '10.9.0', platform: 'IOS', appVersionState: 'REPLACED_WITH_NEW_VERSION' } }], links: { next: 'https://api.appstoreconnect.apple.com/v1/apps/app/appStoreVersions?cursor=page2' } });
+    if (path === '/apps/app/appStoreVersions' && params.cursor === 'page2') return validate({ data: [{ id: 'live', attributes: { versionString, platform: 'IOS', appVersionState: 'READY_FOR_DISTRIBUTION' } }] });
+    if (path === '/appStoreVersions/live/build') return validate({ data: { attributes: { version: build } } });
+    throw new Error(`Unexpected request: ${path}`);
+  } };
+}
+const fakeGit = (tags, versions) => (...args) => {
+  if (args[0] === 'tag') return Object.keys(tags).join('\n');
+  if (args[0] === 'rev-parse') return tags[args[1].replace(/^refs\/tags\/|\^\{commit\}$/g, '')];
+  if (args[0] === 'ls-tree') return 'Site Audit Pro.xcodeproj/project.pbxproj\nCHANGELOG.md';
+  if (args[0] === 'show') { const [marketing, project = '1'] = String(versions[args[1].split(':')[0]]).split('+'); return `MARKETING_VERSION = ${marketing};\nCURRENT_PROJECT_VERSION = ${project};`; }
+  throw new Error(`Unexpected git ${args.join(' ')}`);
+};
+const ledgerRow = version => ({ id: version, properties: { Manifest: rich(JSON.stringify({ version })) } });
+const sap = { repo: 'VeamStudios/SiteAuditPro-iOS', target: 'ios-consumer', bundleId: 'com.veamstudios.iaudit', releasesId: 'releases' };
+const archived = 'e'.repeat(40), mainHead = '7'.repeat(40);
+for (const [name, config, rows, tags, versions, expected] of [
+  ['hand-shipped 10.9.1 is recorded from its corrected GitHub release tag', sap, [ledgerRow('v10.7.3')], { '10.9.1.1': archived }, { [archived]: '10.9.1' }, { version: 'v10.9.1', build: '1', commit: archived }],
+  ['a Deploy Production tag works the same way', sap, [ledgerRow('v10.7.3')], { 'v10.9.1': archived }, { [archived]: '10.9.1' }, { version: 'v10.9.1', build: '1', commit: archived }],
+  ['a release tag on the wrong commit is refused, not recorded', sap, [ledgerRow('v10.7.3')], { '10.9.1.1': mainHead }, { [mainHead]: '10.9.0' }, /tag the archived commit/],
+  ['a version tag on a commit with another build number is refused', sap, [ledgerRow('v10.7.3')], { 'v10.9.1': archived }, { [archived]: '10.9.1+2' }, /no single tag/],
+  ['no tag yet asks for one', sap, [ledgerRow('v10.7.3')], {}, {}, /no single tag/],
+  ['an already recorded version is left to the normal checks', sap, [ledgerRow('v10.9.1')], {}, {}, null],
+  ['an older live version never backfills', sap, [ledgerRow('v10.10.0')], {}, {}, null],
+  ['Enterprise keeps its own recording path', { ...sap, target: 'ios-enterprise' }, [], {}, {}, null],
+]) test(`App Store live discovery: ${name}`, async () => {
+  const recorded = [];
+  const run = () => discoverLive(config, {}, liveFixture(), rows, { gitFn: fakeGit(tags, versions), recorder: async c => { recorded.push(c); } });
+  if (expected instanceof RegExp) { await assert.rejects(run, expected); assert.equal(recorded.length, 0); return; }
+  const entry = await run();
+  if (!expected) { assert.equal(entry, null); assert.equal(recorded.length, 0); return; }
+  assert.deepEqual(entry, { ...expected, recording: 'complete' });
+  assert.equal(recorded.length, 1);
+  assert.deepEqual([recorded[0].version, recorded[0].build, recorded[0].commit, recorded[0].phase, recorded[0].product], [expected.version, expected.build, expected.commit, 'uploaded', 'Site Audit Pro']);
+});
+test('App Store live discovery: dry run previews without recording', async () => {
+  const entry = await discoverLive({ ...sap, dryRun: true }, {}, liveFixture(), [ledgerRow('v10.7.3')], { gitFn: fakeGit({ '10.9.1.1': archived }, { [archived]: '10.9.1' }), recorder: () => assert.fail('no write in dry run') });
+  assert.equal(entry.recording, 'preview');
 });

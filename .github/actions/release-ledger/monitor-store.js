@@ -1,6 +1,6 @@
 const { releaseSchema, targetFilter } = require('./presentation');
 const { AppStoreConnectClient, AppStoreVerificationError, normalizeVersion } = require('./app-store-client.js');
-const { clients, allPages, text, rich, hash, verificationProperties } = require('./record.js');
+const { clients, allPages, text, rich, hash, verificationProperties, record, git } = require('./record.js');
 const { ownedOnly, OWNERS, effectiveObservation, previousObservation } = require('./ledger-columns');
 
 const DISTRIBUTION_STATES = ['READY_FOR_DISTRIBUTION', 'READY_FOR_SALE'];
@@ -105,6 +105,67 @@ async function observeStore(manifest, bundleId, apple, now = () => new Date().to
   // ASC createdDate is not the actual release time. Record first observed live time explicitly.
   return { phase: limited ? 'rollout' : 'live', source, releasedAt: observedAt, timeBasis: 'first-observed', verification: { ...verification, checkedAt: observedAt } };
 }
+// Releases built and uploaded from Xcode never pass through Deploy Production, so nothing
+// records them and they never post. The App Store is the truth for what is live: when it
+// distributes a version newer than anything in the ledger, record it from the repo tag
+// that holds that exact marketing version. The loop below then verifies it like any row.
+const DISCOVERED_PRODUCTS = { 'VeamStudios/SiteAuditPro-iOS': 'Site Audit Pro', 'VeamStudios/ChecklistInspectorPro-iOS': 'Checklist Inspector Pro' };
+const semver = v => /^v?\d+\.\d+\.\d+$/.test(v || '') ? v.replace(/^v/, '').split('.').map(Number) : null;
+const newer = (a, b) => { for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] > b[i]; return false; };
+async function liveStoreVersion(bundleId, apple) {
+  const app = await apple.findAppByBundleId(bundleId);
+  if (!app?.id || app.attributes?.bundleId !== bundleId) throw new AppStoreVerificationError('App Store bundle identity is missing or differs');
+  // An app's version history passes 200 entries over time, so follow every page.
+  const versions = [];
+  for (let page = 0, cursor; ; page++) {
+    if (page >= 20) throw new AppStoreVerificationError('App Store version list is incomplete');
+    const result = await apple.get(`/apps/${app.id}/appStoreVersions`, { 'filter[platform]': 'IOS', limit: 200, cursor }, result => {
+      if (!Array.isArray(result?.data) || result.data.some(v => !v?.id || !v.attributes?.versionString)) throw new AppStoreVerificationError('App Store version list is malformed');
+      return result;
+    });
+    versions.push(...result.data);
+    if (!result.links?.next) break;
+    cursor = new URL(result.links.next).searchParams.get('cursor');
+    if (!cursor) throw new AppStoreVerificationError('App Store version list is incomplete');
+  }
+  const live = versions.filter(v => DISTRIBUTION_STATES.includes(v.attributes.appVersionState ?? v.attributes.appStoreState));
+  if (!live.length) return null;
+  if (live.length > 1) throw new AppStoreVerificationError('More than one App Store version is distributing', 'conflict');
+  const build = await apple.get(`/appStoreVersions/${live[0].id}/build`, {}, build => {
+    if (!build?.data?.attributes?.version) throw new AppStoreVerificationError('App Store build evidence is missing or malformed');
+    return build;
+  });
+  return { version: live[0].attributes.versionString, build: String(build.data.attributes.version) };
+}
+// The tag is the developer's record of the commit they archived, as it is for Deploy
+// Production; git alone cannot prove which commit Xcode built. Accepted names: X.Y.Z.<build>
+// (GitHub releases made by hand, which name the build) and vX.Y.Z or X.Y.Z when the commit
+// also sets CURRENT_PROJECT_VERSION to the live build. Every tag must also set MARKETING_VERSION
+// to the live version, so a release created against the wrong commit is rejected.
+function releaseCommit(version, build, gitFn = git) {
+  const names = new Set([`v${version}`, version, `${version}.${build}`]);
+  const tags = gitFn('tag', '-l').split('\n').filter(t => names.has(t));
+  const projects = sha => gitFn('ls-tree', '-r', '--name-only', sha).split('\n').filter(f => f.endsWith('.xcodeproj/project.pbxproj')).map(f => gitFn('show', `${sha}:${f}`));
+  const matching = [...new Set(tags.filter(tag => {
+    const files = projects(gitFn('rev-parse', `refs/tags/${tag}^{commit}`));
+    return files.some(f => f.includes(`MARKETING_VERSION = ${version};`)) &&
+      (tag === `${version}.${build}` || files.some(f => f.includes(`CURRENT_PROJECT_VERSION = ${build};`)));
+  }).map(tag => gitFn('rev-parse', `refs/tags/${tag}^{commit}`)))];
+  if (matching.length !== 1) throw new Error(`App Store is distributing ${version} (build ${build}) but no single tag v${version} or ${version}.${build} points at a commit with MARKETING_VERSION ${version}; tag the archived commit so it can be recorded`);
+  return matching[0];
+}
+async function discoverLive(config, api, apple, rows, { gitFn = git, recorder = record } = {}) {
+  if (config.target !== 'ios-consumer' || !DISCOVERED_PRODUCTS[config.repo]) return null;
+  const live = await liveStoreVersion(config.bundleId, apple);
+  const current = semver(live?.version);
+  if (!current) return null;
+  const recorded = rows.map(row => { try { return JSON.parse(text(row.properties.Manifest)).version; } catch { return null; } });
+  // Only a version newer than everything recorded; older gaps are history, not new releases.
+  if (recorded.some(v => semver(v) && !newer(current, semver(v)))) return null;
+  const entry = { version: `v${live.version}`, build: live.build, commit: releaseCommit(live.version, live.build, gitFn), recording: config.dryRun ? 'preview' : 'complete' };
+  if (!config.dryRun) await recorder({ ...config, product: DISCOVERED_PRODUCTS[config.repo], version: entry.version, build: entry.build, commit: entry.commit, phase: 'uploaded', event: 'release', source: `https://github.com/${config.repo}/actions/runs/${process.env.GITHUB_RUN_ID || ''}` }, api);
+  return entry;
+}
 // Without the shared lock, an overlapping run that checked earlier must not
 // overwrite evidence a newer check has already written.
 async function writeIfNewest(api, row, properties, checkedAt) {
@@ -115,10 +176,15 @@ async function writeIfNewest(api, row, properties, checkedAt) {
   await api.notion(`/pages/${row.id}`, 'PATCH', { properties });
   return true;
 }
-async function monitor(config, api, apple, now = () => new Date().toISOString()) {
+async function monitor(config, api, apple, now = () => new Date().toISOString(), discovery = {}) {
   const schema = await releaseSchema(api.notion, config.releasesId);
-  const rows = await allPages(api.notion, `/data_sources/${config.releasesId}/query`, { filter: { and: [{ property: 'Repository', rich_text: { equals: config.repo } }, targetFilter(schema, config.target)] } });
-  const errors = []; let observed = 0; let skippedHistorical = 0;
+  const query = () => allPages(api.notion, `/data_sources/${config.releasesId}/query`, { filter: { and: [{ property: 'Repository', rich_text: { equals: config.repo } }, targetFilter(schema, config.target)] } });
+  let rows = await query();
+  const errors = []; let observed = 0; let skippedHistorical = 0; let discovered = null;
+  try {
+    discovered = await discoverLive(config, api, apple, rows, discovery);
+    if (discovered && !config.dryRun) rows = await query();
+  } catch (e) { errors.push(`discover: ${e.message}`); }
   for (const row of rows) {
     let previous; let checkingStore = false;
     try {
@@ -174,7 +240,7 @@ async function monitor(config, api, apple, now = () => new Date().toISOString())
       }
     }
   }
-  return { checked: rows.length, observed, skippedHistorical, errors };
+  return { checked: rows.length, observed, skippedHistorical, ...(discovered ? { discovered } : {}), errors };
 }
 async function main() {
   const config = { repo: process.env.GITHUB_REPOSITORY, target: process.env.INPUT_TARGET, bundleId: process.env.INPUT_BUNDLE_ID, releasesId: process.env.INPUT_RELEASES_ID, githubToken: process.env.INPUT_GITHUB_TOKEN, notionToken: process.env.INPUT_NOTION_TOKEN, dryRun: process.env.INPUT_DRY_RUN === 'true' };
@@ -186,5 +252,5 @@ async function main() {
   console.log(JSON.stringify(result));
   if (result.errors.length) throw new Error('App Store evidence requires attention; no availability was inferred for failed records');
 }
-module.exports = { observeStore, monitor };
+module.exports = { observeStore, monitor, discoverLive, releaseCommit };
 if (require.main === module) main().catch(e => { console.error(e.message); process.exitCode = 1; });
