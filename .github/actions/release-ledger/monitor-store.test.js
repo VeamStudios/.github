@@ -501,8 +501,10 @@ test('a genuine lookup failure with retained supersession proof is typed as erro
 // Real SAP iOS states from 30 Nov 2026: 10.9.1 shipped from Xcode, ledger newest 10.7.3, GitHub release
 // 10.9.1.1 first created against main (still 10.9.0), then moved to the archived commit.
 function liveFixture(versionString = '10.9.1', build = '1') {
-  return { findAppByBundleId: async () => ({ id: 'app', attributes: { bundleId: 'com.veamstudios.iaudit' } }), get: async (path, _params, validate = x => x) => {
-    if (path === '/apps/app/appStoreVersions') return validate({ data: [{ id: 'old', attributes: { versionString: '10.9.0', platform: 'IOS', appVersionState: 'REPLACED_WITH_NEW_VERSION' } }, { id: 'live', attributes: { versionString, platform: 'IOS', appVersionState: 'READY_FOR_DISTRIBUTION' } }] });
+  return { findAppByBundleId: async () => ({ id: 'app', attributes: { bundleId: 'com.veamstudios.iaudit' } }), get: async (path, params, validate = x => x) => {
+    // Two pages, the live version on the second, as an app with a long version history returns.
+    if (path === '/apps/app/appStoreVersions' && !params.cursor) return validate({ data: [{ id: 'old', attributes: { versionString: '10.9.0', platform: 'IOS', appVersionState: 'REPLACED_WITH_NEW_VERSION' } }], links: { next: 'https://api.appstoreconnect.apple.com/v1/apps/app/appStoreVersions?cursor=page2' } });
+    if (path === '/apps/app/appStoreVersions' && params.cursor === 'page2') return validate({ data: [{ id: 'live', attributes: { versionString, platform: 'IOS', appVersionState: 'READY_FOR_DISTRIBUTION' } }] });
     if (path === '/appStoreVersions/live/build') return validate({ data: { attributes: { version: build } } });
     throw new Error(`Unexpected request: ${path}`);
   } };
@@ -511,7 +513,7 @@ const fakeGit = (tags, versions) => (...args) => {
   if (args[0] === 'tag') return Object.keys(tags).join('\n');
   if (args[0] === 'rev-parse') return tags[args[1].replace(/^refs\/tags\/|\^\{commit\}$/g, '')];
   if (args[0] === 'ls-tree') return 'Site Audit Pro.xcodeproj/project.pbxproj\nCHANGELOG.md';
-  if (args[0] === 'show') return `MARKETING_VERSION = ${versions[args[1].split(':')[0]]};`;
+  if (args[0] === 'show') { const [marketing, project = '1'] = String(versions[args[1].split(':')[0]]).split('+'); return `MARKETING_VERSION = ${marketing};\nCURRENT_PROJECT_VERSION = ${project};`; }
   throw new Error(`Unexpected git ${args.join(' ')}`);
 };
 const ledgerRow = version => ({ id: version, properties: { Manifest: rich(JSON.stringify({ version })) } });
@@ -521,6 +523,7 @@ for (const [name, config, rows, tags, versions, expected] of [
   ['hand-shipped 10.9.1 is recorded from its corrected GitHub release tag', sap, [ledgerRow('v10.7.3')], { '10.9.1.1': archived }, { [archived]: '10.9.1' }, { version: 'v10.9.1', build: '1', commit: archived }],
   ['a Deploy Production tag works the same way', sap, [ledgerRow('v10.7.3')], { 'v10.9.1': archived }, { [archived]: '10.9.1' }, { version: 'v10.9.1', build: '1', commit: archived }],
   ['a release tag on the wrong commit is refused, not recorded', sap, [ledgerRow('v10.7.3')], { '10.9.1.1': mainHead }, { [mainHead]: '10.9.0' }, /tag the archived commit/],
+  ['a version tag on a commit with another build number is refused', sap, [ledgerRow('v10.7.3')], { 'v10.9.1': archived }, { [archived]: '10.9.1+2' }, /no single tag/],
   ['no tag yet asks for one', sap, [ledgerRow('v10.7.3')], {}, {}, /no single tag/],
   ['an already recorded version is left to the normal checks', sap, [ledgerRow('v10.9.1')], {}, {}, null],
   ['an older live version never backfills', sap, [ledgerRow('v10.10.0')], {}, {}, null],

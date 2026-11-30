@@ -115,12 +115,20 @@ const newer = (a, b) => { for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return 
 async function liveStoreVersion(bundleId, apple) {
   const app = await apple.findAppByBundleId(bundleId);
   if (!app?.id || app.attributes?.bundleId !== bundleId) throw new AppStoreVerificationError('App Store bundle identity is missing or differs');
-  const result = await apple.get(`/apps/${app.id}/appStoreVersions`, { 'filter[platform]': 'IOS', limit: 200 }, result => {
-    if (!Array.isArray(result?.data) || result.data.some(v => !v?.id || !v.attributes?.versionString)) throw new AppStoreVerificationError('App Store version list is malformed');
-    if (result.links?.next) throw new AppStoreVerificationError('App Store version list is incomplete');
-    return result;
-  });
-  const live = result.data.filter(v => DISTRIBUTION_STATES.includes(v.attributes.appVersionState ?? v.attributes.appStoreState));
+  // An app's version history passes 200 entries over time, so follow every page.
+  const versions = [];
+  for (let page = 0, cursor; ; page++) {
+    if (page >= 20) throw new AppStoreVerificationError('App Store version list is incomplete');
+    const result = await apple.get(`/apps/${app.id}/appStoreVersions`, { 'filter[platform]': 'IOS', limit: 200, cursor }, result => {
+      if (!Array.isArray(result?.data) || result.data.some(v => !v?.id || !v.attributes?.versionString)) throw new AppStoreVerificationError('App Store version list is malformed');
+      return result;
+    });
+    versions.push(...result.data);
+    if (!result.links?.next) break;
+    cursor = new URL(result.links.next).searchParams.get('cursor');
+    if (!cursor) throw new AppStoreVerificationError('App Store version list is incomplete');
+  }
+  const live = versions.filter(v => DISTRIBUTION_STATES.includes(v.attributes.appVersionState ?? v.attributes.appStoreState));
   if (!live.length) return null;
   if (live.length > 1) throw new AppStoreVerificationError('More than one App Store version is distributing', 'conflict');
   const build = await apple.get(`/appStoreVersions/${live[0].id}/build`, {}, build => {
@@ -129,14 +137,20 @@ async function liveStoreVersion(bundleId, apple) {
   });
   return { version: live[0].attributes.versionString, build: String(build.data.attributes.version) };
 }
-// Accepts the tag names in use: vX.Y.Z (Deploy Production) and X.Y.Z.<build> (GitHub releases
-// made by hand). A tag only counts if its commit sets MARKETING_VERSION to the live version,
-// so a release created against the wrong commit is rejected rather than recorded.
+// The tag is the developer's record of the commit they archived, as it is for Deploy
+// Production; git alone cannot prove which commit Xcode built. Accepted names: X.Y.Z.<build>
+// (GitHub releases made by hand, which name the build) and vX.Y.Z or X.Y.Z when the commit
+// also sets CURRENT_PROJECT_VERSION to the live build. Every tag must also set MARKETING_VERSION
+// to the live version, so a release created against the wrong commit is rejected.
 function releaseCommit(version, build, gitFn = git) {
   const names = new Set([`v${version}`, version, `${version}.${build}`]);
-  const commits = [...new Set(gitFn('tag', '-l').split('\n').filter(t => names.has(t)).map(t => gitFn('rev-parse', `refs/tags/${t}^{commit}`)))];
-  const matching = commits.filter(sha => gitFn('ls-tree', '-r', '--name-only', sha).split('\n').filter(f => f.endsWith('.xcodeproj/project.pbxproj'))
-    .some(f => gitFn('show', `${sha}:${f}`).includes(`MARKETING_VERSION = ${version};`)));
+  const tags = gitFn('tag', '-l').split('\n').filter(t => names.has(t));
+  const projects = sha => gitFn('ls-tree', '-r', '--name-only', sha).split('\n').filter(f => f.endsWith('.xcodeproj/project.pbxproj')).map(f => gitFn('show', `${sha}:${f}`));
+  const matching = [...new Set(tags.filter(tag => {
+    const files = projects(gitFn('rev-parse', `refs/tags/${tag}^{commit}`));
+    return files.some(f => f.includes(`MARKETING_VERSION = ${version};`)) &&
+      (tag === `${version}.${build}` || files.some(f => f.includes(`CURRENT_PROJECT_VERSION = ${build};`)));
+  }).map(tag => gitFn('rev-parse', `refs/tags/${tag}^{commit}`)))];
   if (matching.length !== 1) throw new Error(`App Store is distributing ${version} (build ${build}) but no single tag v${version} or ${version}.${build} points at a commit with MARKETING_VERSION ${version}; tag the archived commit so it can be recorded`);
   return matching[0];
 }
