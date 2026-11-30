@@ -1,7 +1,7 @@
 const fs=require('node:fs');
 const {clients,allPages,record,git,text,rich,hash,repointable}=require('./record');
 const {ownedOnly,previousObservation,OWNERS}=require('./ledger-columns');
-const {GooglePlayMonitor,snapshotBuilds,publishedBuilds,observePlay,resolveBuild,REPOSITORY}=require('./google-play');
+const {GooglePlayMonitor,snapshotBuilds,publishedBuilds,observePlay,awaitingPublish,resolveBuild,REPOSITORY}=require('./google-play');
 
 async function optional(gh,path) {try{return await gh(path)}catch(e){if(e.status===404)return null;throw e}}
 async function tagCommit(gh,repo,tag) {
@@ -62,7 +62,10 @@ async function monitor(config,api,play,{resolve=(build)=>resolveBuild(build,git(
   for(const build of [...builds].sort((a,b)=>Number(b)-Number(a))) {
     const matching=rows.filter(row=>{const m=JSON.parse(text(row.properties.Manifest)||'{}');return m.target===target&&m.build===build});
     try {
-      const identity=resolve(build),observation=observePlay(identity,snapshot);
+      const identity=resolve(build),waiting=awaitingPublish(identity,snapshot);
+      // Still live while a newer release waits to be published: leave its row as it is.
+      if(waiting){result.observations.push({...identity,phase:'awaiting-publish',replacedBy:waiting.replacedBy,recording:'unchanged'});continue}
+      const observation=observePlay(identity,snapshot);
       const sameVersion=rows.filter(row=>{const m=JSON.parse(text(row.properties.Manifest)||'{}');return m.target===identity.target&&m.version===identity.version});
       if(sameVersion.length>1||matching.length>1)throw Error('Duplicate release identities require reconciliation');
       // A never-live row for a rebuilt version is re-pointed by the recorder; anything else stays frozen.
@@ -118,6 +121,8 @@ async function main() {
   const result=await run();
   fs.writeFileSync('play-observation.json',JSON.stringify(result,null,2)+'\n');
   console.log(JSON.stringify(result));
+  const waiting=result.observations.filter(o=>o.phase==='awaiting-publish');
+  if(waiting.length&&process.env.GITHUB_STEP_SUMMARY)fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,waiting.map(o=>`- ${o.target} ${o.version} (${o.build}) is live; ${o.replacedBy.join(', ')} is waiting to be published in Play Console.\n`).join(''));
   if(result.errors.length)throw Error('One or more Android releases require attention; failed identities were not published');
 }
 module.exports={monitor,tagCommit,ensureRelease};

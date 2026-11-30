@@ -111,4 +111,31 @@ for(const target of ['android-consumer','android-enterprise'])test(`${target}: a
   await assert.rejects(()=>monitor({repo:REPOSITORY,target,releasesId:'db',dryRun:false},api,{snapshot:async()=>{throw Error('API unavailable')}}),/unavailable/);
   assert.equal(updates.length,0);
 });
+// Real windows from .github#127 and the 30 Nov 2026 digest: the live build drops out of the edit
+// track while a newer release waits to be published. Only that exact shape stays green.
+function waitingWindow(live,pending,{state='APPROVED_NOT_PUBLISHED',status='completed',extra=[]}={}) {
+  const s=snapshot();
+  s.lifecycle.releases=[{track:'production',activeArtifacts:[{versionCode:Number(live)}],releaseLifecycleState:'RELEASE_LIFECYCLE_STATE_PUBLISHED'},
+    {track:'production',activeArtifacts:[{versionCode:Number(pending)}],releaseLifecycleState:`RELEASE_LIFECYCLE_STATE_${state}`},...extra];
+  s.rollout.releases=[{versionCodes:[String(pending)],status,...(status==='inProgress'?{userFraction:0.2}:{})}];
+  return s;
+}
+for(const [name,live,pending,options,waits] of [
+  ['4.1.2 approved while 4.1.1 live (#127)','214226034','215032181',{},true],
+  ['4.1.6 waiting in review while 4.1.5 live (30 Nov builds)','217349474','217956352',{state:'IN_REVIEW'},true],
+  ['rejected release still fails','217349474','217956352',{state:'NOT_APPROVED'},false],
+  ['staged rollout replacing the live build still fails','217349474','217956352',{status:'inProgress'},false],
+  ['older build in the pending slot still fails','217956352','217349474',{},false],
+  ['two releases waiting still fail','217349474','217956352',{extra:[{track:'production',activeArtifacts:[{versionCode:217999999}],releaseLifecycleState:'RELEASE_LIFECYCLE_STATE_IN_REVIEW'}]},false],
+])test(`waiting to publish: ${name}`,async()=>{
+  const ids={[live]:{...identity,version:'v4.1.5',build:live,internalTag:`internal/4.1.5-${live}`},[pending]:{...identity,version:'v4.1.6',build:pending,internalTag:`internal/4.1.6-${pending}`}};
+  const row={id:'live-row',properties:{Manifest:rich(JSON.stringify(ids[live])),Observation:rich(JSON.stringify({phase:'live',verification:{kind:'google-play'}}))}};const updates=[],recorded=[];
+  const api={gh:github().gh,notion:async(path,method,body)=>{if(path.includes('/query'))return {results:[row]};updates.push(body);return {}}};
+  const result=await monitor({repo:REPOSITORY,releasesId:'db',dryRun:false},api,{snapshot:async()=>waitingWindow(live,pending,options)},{resolve:b=>ids[b]||{...identity,build:b},recorder:async c=>{recorded.push(c.build);return {pageId:'new-row'}}});
+  assert.equal(recorded.includes(live),false,'the live build is never re-recorded');
+  if(waits){
+    assert.deepEqual(result.errors,[]);assert.equal(updates.length,0,'the live row is left as it is');
+    assert.deepEqual(result.observations.find(o=>o.build===live),{...ids[live],phase:'awaiting-publish',replacedBy:[pending],recording:'unchanged'});
+  } else assert.ok(result.errors.length>0);
+});
 module.exports={identity,snapshot};

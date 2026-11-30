@@ -107,6 +107,28 @@ function observePlay(identity, snapshot) {
   return {phase,source:snapshot.evidence,releasedAt:snapshot.checkedAt,verification};
 }
 
+// A release that is waiting on a person (review or managed publishing), not rejected.
+const PENDING = ['DRAFT', 'NOT_SENT_FOR_REVIEW', 'IN_REVIEW', 'APPROVED_NOT_PUBLISHED'].map(x=>LIFECYCLE+x);
+/** The live build Play dropped from the edit track only because exactly one newer
+ * release, waiting to be published, took the track's completed slot (.github#127).
+ * Customers still get the live build, so this is a normal step, not a failure.
+ * Any other way a build goes missing from the track returns null and still fails closed. */
+function awaitingPublish(identity, snapshot) {
+  snapshotBuilds(snapshot);
+  const codes = r => (r.activeArtifacts||[]).map(a=>String(a.versionCode));
+  const live = snapshot.lifecycle.releases.filter(r=>codes(r).includes(identity.build));
+  const inTrack = snapshot.rollout.releases.some(r=>Array.isArray(r.versionCodes)&&r.versionCodes.map(String).includes(identity.build));
+  if (live.length!==1 || live[0].releaseLifecycleState!==LIFECYCLE+'PUBLISHED' || inTrack) return null;
+  const others = snapshot.lifecycle.releases.filter(r=>r!==live[0]);
+  if (others.length!==1 || !PENDING.includes(others[0].releaseLifecycleState)) return null;
+  const pending = codes(others[0]);
+  if (!pending.length || !pending.every(c=>buildCode(c)&&Number(c)>Number(identity.build))) return null;
+  const track = snapshot.rollout.releases;
+  if (track.length!==1 || track[0].status!=='completed' || !Array.isArray(track[0].versionCodes) ||
+      track[0].versionCodes.map(String).sort().join()!==[...pending].sort().join()) return null;
+  return {replacedBy:pending, lifecycle:others[0].releaseLifecycleState};
+}
+
 function validGooglePlay(v,m) {
   if (!Object.hasOwn(PACKAGES,m.target)) return false;
   const pkg=PACKAGES[m.target],ROOT=rootFor(pkg);
@@ -128,4 +150,4 @@ function resolveBuild(build, tags, resolve, target = 'android-consumer') {
   if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error('Internal tag does not resolve to an exact commit');
   return {repository:REPOSITORY,target,version:`v${match[1]}`,build:String(build),commit,internalTag:matches[0]};
 }
-module.exports={GooglePlayMonitor,snapshotBuilds,publishedBuilds,observePlay,validGooglePlay,resolveBuild,PACKAGE,PACKAGES,REPOSITORY,ROOT,rootFor};
+module.exports={GooglePlayMonitor,snapshotBuilds,publishedBuilds,observePlay,awaitingPublish,validGooglePlay,resolveBuild,PACKAGE,PACKAGES,REPOSITORY,ROOT,rootFor};
