@@ -503,7 +503,7 @@ test('a genuine lookup failure with retained supersession proof is typed as erro
 function liveFixture(versionString = '10.9.1', build = '1') {
   return { findAppByBundleId: async () => ({ id: 'app', attributes: { bundleId: 'com.veamstudios.iaudit' } }), get: async (path, params, validate = x => x) => {
     // Two pages, the live version on the second, as an app with a long version history returns.
-    if (path === '/apps/app/appStoreVersions' && !params.cursor) return validate({ data: [{ id: 'old', attributes: { versionString: '10.9.0', platform: 'IOS', appVersionState: 'REPLACED_WITH_NEW_VERSION' } }], links: { next: 'https://api.appstoreconnect.apple.com/v1/apps/app/appStoreVersions?cursor=page2' } });
+    if (path === '/apps/app/appStoreVersions' && !params.cursor) return validate({ data: [{ id: 'old', attributes: { versionString: '10.9.0', platform: 'IOS', appVersionState: 'REPLACED_WITH_NEW_VERSION' } }, { id: 'legacy', attributes: { versionString: '10.7.3', platform: 'IOS', appStoreState: 'READY_FOR_SALE' } }], links: { next: 'https://api.appstoreconnect.apple.com/v1/apps/app/appStoreVersions?cursor=page2' } });
     if (path === '/apps/app/appStoreVersions' && params.cursor === 'page2') return validate({ data: [{ id: 'live', attributes: { versionString, platform: 'IOS', appVersionState: 'READY_FOR_DISTRIBUTION' } }] });
     if (path === '/appStoreVersions/live/build') return validate({ data: { attributes: { version: build } } });
     throw new Error(`Unexpected request: ${path}`);

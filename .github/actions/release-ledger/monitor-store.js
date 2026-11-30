@@ -129,13 +129,17 @@ async function liveStoreVersion(bundleId, apple) {
     if (!cursor) throw new AppStoreVerificationError('App Store version list is incomplete');
   }
   const live = versions.filter(v => DISTRIBUTION_STATES.includes(v.attributes.appVersionState ?? v.attributes.appStoreState));
-  if (!live.length) return null;
-  if (live.length > 1) throw new AppStoreVerificationError('More than one App Store version is distributing', 'conflict');
-  const build = await apple.get(`/appStoreVersions/${live[0].id}/build`, {}, build => {
+  // Apple keeps older version records in a distributable state (seen on SAP iOS, 30 Nov 2026).
+  // Versions only move forward, so the highest distributable version is the one customers get.
+  const ranked = live.map(v => ({ v, parts: semver(v.attributes.versionString) })).filter(x => x.parts).sort((a, b) => newer(a.parts, b.parts) ? -1 : newer(b.parts, a.parts) ? 1 : 0);
+  if (!ranked.length) return null;
+  if (ranked.length > 1 && !newer(ranked[0].parts, ranked[1].parts)) throw new AppStoreVerificationError(`More than one App Store record for ${ranked[0].v.attributes.versionString} is distributing`, 'conflict');
+  const current = ranked[0].v;
+  const build = await apple.get(`/appStoreVersions/${current.id}/build`, {}, build => {
     if (!build?.data?.attributes?.version) throw new AppStoreVerificationError('App Store build evidence is missing or malformed');
     return build;
   });
-  return { version: live[0].attributes.versionString, build: String(build.data.attributes.version) };
+  return { version: current.attributes.versionString, build: String(build.data.attributes.version) };
 }
 // The tag is the developer's record of the commit they archived, as it is for Deploy
 // Production; git alone cannot prove which commit Xcode built. Accepted names: X.Y.Z.<build>
