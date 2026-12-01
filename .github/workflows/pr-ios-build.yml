@@ -40,6 +40,11 @@ on:
           DrawSignature-iOS
           Annotator-SAP
         type: string
+      resolve_packages_only:
+        description: "Only resolve Swift packages and save their cache; callers on main use this so new pull requests start with a warm cache"
+        required: false
+        default: false
+        type: boolean
     secrets:
       BOT_RELEASE_PRIVATE_KEY:
         description: "PEM private key for existing non-Dependabot PR builds"
@@ -94,6 +99,18 @@ jobs:
           token: ${{ github.token }}
           persist-credentials: false
 
+      # Package checkouts take 1-2 minutes of each macOS build. Pull requests
+      # read their own cache or main's, which resolve_packages_only callers save.
+      - name: Restore SwiftPM cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            ~/Library/Developer/Xcode/DerivedData/**/SourcePackages
+          key: ${{ runner.os }}-xcode-${{ inputs.xcode_version || vars.XCODE_VERSION }}-spm-${{ hashFiles('**/swiftpm/Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-xcode-${{ inputs.xcode_version || vars.XCODE_VERSION }}-spm-
+
       - name: Private GitHub dependencies
         env:
           DEPENDENCY_TOKEN: ${{ steps.dependency_token.outputs.token || steps.app_token.outputs.token }}
@@ -110,7 +127,12 @@ jobs:
           chmod 600 "$HOME/.netrc"
 
       - name: Build
+        if: ${{ !inputs.resolve_packages_only }}
         run: xcodebuild ${{ inputs.xcodebuild_args }}
+
+      - name: Resolve Swift packages
+        if: ${{ inputs.resolve_packages_only }}
+        run: xcodebuild -resolvePackageDependencies ${{ inputs.xcodebuild_args }}
 
       - name: Restore private dependency credentials
         if: ${{ always() && env.NETRC_BACKUP != '' }}
