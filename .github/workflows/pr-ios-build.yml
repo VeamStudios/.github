@@ -32,6 +32,14 @@ on:
         description: "Arguments after xcodebuild (project/workspace, scheme, signing flags)"
         required: true
         type: string
+      dependency_repositories:
+        description: "Private package repos (one per line) the read-only Dependabot token may read; each must be in the CI dependencies app installation"
+        required: false
+        default: |
+          ImageCaching-SAP
+          DrawSignature-iOS
+          Annotator-SAP
+        type: string
     secrets:
       BOT_RELEASE_PRIVATE_KEY:
         description: "PEM private key for existing non-Dependabot PR builds"
@@ -61,10 +69,7 @@ jobs:
           client-id: ${{ vars.CI_DEPENDENCIES_CLIENT_ID }}
           private-key: ${{ secrets.CI_DEPENDENCIES_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
-          repositories: |
-            ImageCaching-SAP
-            DrawSignature-iOS
-            Annotator-SAP
+          repositories: ${{ inputs.dependency_repositories }}
           permission-contents: read
 
       - name: Mint GitHub App token
