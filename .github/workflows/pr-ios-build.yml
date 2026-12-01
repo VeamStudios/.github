@@ -40,6 +40,11 @@ on:
           DrawSignature-iOS
           Annotator-SAP
         type: string
+      skip_drafts:
+        description: "Report success without building while the pull request is a draft; callers must also trigger on ready_for_review"
+        required: false
+        default: false
+        type: boolean
     secrets:
       BOT_RELEASE_PRIVATE_KEY:
         description: "PEM private key for existing non-Dependabot PR builds"
@@ -51,18 +56,26 @@ on:
 jobs:
   build:
     name: ${{ inputs.job-name }}
-    runs-on: ${{ inputs.xcode_runner || vars.XCODE_RUNNER }}
+    # Draft pushes get a short Linux job under the same check name, because a
+    # skipped job would not report the dynamic name required checks expect.
+    runs-on: ${{ (inputs.skip_drafts && github.event.pull_request.draft) && 'ubuntu-latest' || inputs.xcode_runner || vars.XCODE_RUNNER }}
     env:
       USE_DEPENDENCY_APP: ${{ secrets.CI_DEPENDENCIES_PRIVATE_KEY != '' }}
+      SKIP_DRAFT: ${{ inputs.skip_drafts && github.event.pull_request.draft == true }}
     steps:
+      - name: Skip draft pull request
+        if: ${{ env.SKIP_DRAFT == 'true' }}
+        run: |
+          echo 'Draft pull request: build skipped. It runs when the pull request is marked ready for review.' | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Validate Dependabot credentials
-        if: ${{ github.actor == 'dependabot[bot]' && env.USE_DEPENDENCY_APP != 'true' }}
+        if: ${{ env.SKIP_DRAFT != 'true' && (github.actor == 'dependabot[bot]' && env.USE_DEPENDENCY_APP != 'true') }}
         run: |
           echo '::error::Configure CI_DEPENDENCIES_PRIVATE_KEY as a Dependabot secret and CI_DEPENDENCIES_CLIENT_ID as a repository variable. Do not expose the release app key.'
           exit 1
 
       - name: Mint read-only dependency token
-        if: ${{ env.USE_DEPENDENCY_APP == 'true' }}
+        if: ${{ env.SKIP_DRAFT != 'true' && (env.USE_DEPENDENCY_APP == 'true') }}
         id: dependency_token
         uses: actions/create-github-app-token@v3
         with:
@@ -73,7 +86,7 @@ jobs:
           permission-contents: read
 
       - name: Mint GitHub App token
-        if: ${{ env.USE_DEPENDENCY_APP != 'true' && github.actor != 'dependabot[bot]' }}
+        if: ${{ env.SKIP_DRAFT != 'true' && (env.USE_DEPENDENCY_APP != 'true' && github.actor != 'dependabot[bot]') }}
         id: app_token
         uses: actions/create-github-app-token@v3
         with:
@@ -82,12 +95,14 @@ jobs:
           owner: ${{ github.repository_owner }}
 
       - name: Select Xcode
+        if: ${{ env.SKIP_DRAFT != 'true' }}
         uses: VeamStudios/.github/.github/actions/select-xcode@main
         with:
           xcode-version: "${{ inputs.xcode_version || vars.XCODE_VERSION }}"
           minimum-swift-version: "${{ inputs.minimum_swift_version }}"
 
       - name: Checkout
+        if: ${{ env.SKIP_DRAFT != 'true' }}
         uses: actions/checkout@v6
         with:
           # The dependency app deliberately cannot read the caller repository.
@@ -95,6 +110,7 @@ jobs:
           persist-credentials: false
 
       - name: Private GitHub dependencies
+        if: ${{ env.SKIP_DRAFT != 'true' }}
         env:
           DEPENDENCY_TOKEN: ${{ steps.dependency_token.outputs.token || steps.app_token.outputs.token }}
         run: |
@@ -110,6 +126,7 @@ jobs:
           chmod 600 "$HOME/.netrc"
 
       - name: Build
+        if: ${{ env.SKIP_DRAFT != 'true' }}
         run: xcodebuild ${{ inputs.xcodebuild_args }}
 
       - name: Restore private dependency credentials
@@ -124,7 +141,7 @@ jobs:
           rm -rf "$NETRC_BACKUP"
 
       - name: Describe this check
-        if: ${{ always() && inputs.job-summary != '' }}
+        if: ${{ env.SKIP_DRAFT != 'true' && (always() && inputs.job-summary != '') }}
         env:
           CHECK_SUMMARY: ${{ inputs.job-summary }}
         run: printf '%s\n' "$CHECK_SUMMARY" >> "$GITHUB_STEP_SUMMARY"
