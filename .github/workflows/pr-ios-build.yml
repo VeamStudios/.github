@@ -94,6 +94,18 @@ jobs:
           token: ${{ github.token }}
           persist-credentials: false
 
+      # Package checkouts take 1-2 minutes of each macOS build. Pull request
+      # caches are scoped to that pull request, so later pushes reuse them.
+      - name: Restore SwiftPM cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            ~/Library/Developer/Xcode/DerivedData/**/SourcePackages
+          key: ${{ runner.os }}-xcode-${{ inputs.xcode_version || vars.XCODE_VERSION }}-pr-swiftpm-${{ hashFiles('**/swiftpm/Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-xcode-${{ inputs.xcode_version || vars.XCODE_VERSION }}-pr-swiftpm-
+
       - name: Private GitHub dependencies
         env:
           DEPENDENCY_TOKEN: ${{ steps.dependency_token.outputs.token || steps.app_token.outputs.token }}
