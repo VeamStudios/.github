@@ -213,7 +213,7 @@ jobs:
 | `deploy-ios-testflight.yml` | Build and upload an iOS app to TestFlight |
 | `hotfix-prepare.yml` / `hotfix-deploy.yml` | iOS hotfix branch and deploy flow |
 | `remote-config-notion-sync.yml` | Mirror production Remote Config values and deployment/release state into Work Items |
-| `pr-ios-build.yml` | Build iOS app on pull requests. With `skip_drafts: true`, draft pull requests report success without building; the caller must also trigger on `ready_for_review` |
+| `pr-ios-build.yml` | Build iOS app on pull requests |
 | `pr-spm-package-update.yml` | Auto-update SPM package dependencies |
 | `qa-pipeline.yml` | PR governance: the required `Work Item gate` (a `Work Items:` link on `feat` PRs) and QA board status on Project 26: `bot: qa needed` sets `Not Started` and `bot: qa approved` sets `QA Approved`. Developers decide when to merge; QA labels never merge PRs or enable auto-merge |
 
