@@ -11,6 +11,7 @@ const cases = [
   ['formatted legacy singular', `- **Notion Work Item:** [Feature](https://app.notion.com/p/${a})`, [a]],
   ['headings, CRLF and duplicates', `## Work Items:\r\n* https://www.notion.so/${a}\r\n* https://www.notion.so/${a}\r\n\r\nOther https://www.notion.so/${b}`, [a]],
   ['dashed page with view query', 'Work Item: https://app.notion.com/p/Feature-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa?v='+b, [a]],
+  ['list ended by an HTML comment', `Work Items:\n- https://www.notion.so/${a}\n<!-- CURSOR_AGENT_PR_BODY_END -->\nhttps://www.notion.so/${b}`, [a]],
   ['unrelated links ignored', `Design: https://www.notion.so/${a}`, []],
   ['unlinked fix', 'Release note: .release-notes/fix.json', []],
 ];
