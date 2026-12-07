@@ -3,9 +3,10 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
+const { readState } = require("../release-ledger/automation-state");
 const {
-  buildPageProperties,
   NotionClient,
+  observedValues,
   remoteConfigEvidence,
   remoteConfigValue,
   resolveProductPageId,
@@ -39,19 +40,19 @@ class FakeNotion {
   constructor(pages) {
     this.pages = pages;
     this.state = require('../release-ledger/automation-state.test-helper').fakeState();
-    this.updates = [];
     this.queries = 0;
   }
 
+  // Any request outside the evidence store, such as a Work Item PATCH, throws in fakeState.
   async request(path,{method='GET',body}={}) {return this.state.notion(path,method,body)}
+
+  async evidence(id) {
+    return (await readState((path,method,body)=>this.state.notion(path,method,body),id,'remote-config')).value;
+  }
 
   async queryDataSource() {
     this.queries += 1;
     return { results: this.pages, has_more: false };
-  }
-
-  async updatePage(id, properties) {
-    this.updates.push({ id, properties });
   }
 }
 
@@ -127,11 +128,16 @@ async function testSyncWritesExactRcValues() {
 
   assert.equal(summary.matchedPages, 1);
   assert.equal(summary.remoteConfigChecked, 3);
-  assert.equal(notion.updates.length, 1);
-  assert.equal(notion.updates[0].properties["iOS Prod RC Value"].select.name, "research-preview");
-  assert.equal(notion.updates[0].properties["Web Prod RC Value"].select.name, "missing");
-  assert.equal(notion.updates[0].properties["Android Prod RC Value"].select.name, "custom-live-value");
-  assert.equal(notion.updates[0].properties["Last Production Sync"].date.start, "2026-06-19T12:00:00.000Z");
+  assert.equal(summary.updatedPages, 1);
+  assert.deepEqual(
+    [summary.items[0].iosValue, summary.items[0].webValue, summary.items[0].androidValue],
+    ["research-preview", "missing", "custom-live-value"]
+  );
+  const evidence = await notion.evidence("2b736a3fd60dd02e82a775f8e15329fe");
+  assert.equal(evidence.checkedAt, "2026-06-19T12:00:00.000Z");
+  assert.equal(evidence.flags.floor_plans_ios.default, "research-preview");
+  assert.equal(evidence.flags.floor_plans_web.default, "missing");
+  assert.equal(evidence.flags.floor_plans_android.default, "custom-live-value");
 }
 
 async function testSyncWritesNoPlatformKeyForBlankRcKeys() {
@@ -153,61 +159,12 @@ async function testSyncWritesNoPlatformKeyForBlankRcKeys() {
 
   assert.equal(summary.matchedPages, 1);
   assert.equal(summary.remoteConfigChecked, 1);
-  assert.equal(notion.updates.length, 1);
-  assert.equal(notion.updates[0].properties["iOS Prod RC Value"].select.name, "true");
-  assert.equal(notion.updates[0].properties["Web Prod RC Value"].select.name, "no platform key");
-  assert.equal(notion.updates[0].properties["Android Prod RC Value"].select.name, "no platform key");
-}
-
-async function testProductionStatusTargetsPlatform() {
-  const properties = buildPageProperties({
-    item: { iosRcKey: "", webRcKey: "" },
-    template: null,
-    syncedAt: "2026-06-19T12:00:00.000Z",
-    config: baseConfig({
-      platform: "ios",
-      productionState: "Uploaded to App Store Connect",
-      productionEvidence: "https://github.com/run",
-    }),
+  assert.deepEqual(observedValues({ iosRcKey: "ios_only_feature" }, firebase.template), {
+    ios: "true",
+    web: "no platform key",
+    android: "no platform key",
   });
-
-  assert.equal(properties["iOS Release Status"], undefined);
-  assert.equal(properties["Web Deploy Status"], undefined);
-  assert.equal(properties["Production Evidence"], undefined);
-  assert.equal(properties["Last Production Sync"], undefined);
-}
-
-async function testAndroidReleaseStatusTargetsPlatform() {
-  const properties = buildPageProperties({
-    item: { iosRcKey: "", webRcKey: "", androidRcKey: "android_feature" },
-    template: null,
-    syncedAt: "2026-06-19T12:00:00.000Z",
-    config: baseConfig({
-      platform: "android",
-      productionState: "In rollout",
-      productionEvidence: "https://github.com/run",
-    }),
-  });
-
-  assert.equal(properties["Android Release Status"], undefined);
-  assert.equal(properties["iOS Release Status"], undefined);
-  assert.equal(properties["Web Deploy Status"], undefined);
-}
-
-async function testBackendDoesNotWriteStatusOrEvidence() {
-  const properties = buildPageProperties({
-    item: { iosRcKey: "ios_feature", webRcKey: "web_feature", androidRcKey: "" },
-    template: null,
-    syncedAt: "2026-06-19T12:00:00.000Z",
-    config: baseConfig({
-      platform: "backend",
-      productionState: "Deployed",
-      productionEvidence: "https://github.com/run",
-    }),
-  });
-
-  assert.equal(properties["Backend Deploy Status"], undefined);
-  assert.equal(properties["Production Evidence"], undefined);
+  assert.deepEqual(Object.keys((await notion.evidence("2b736a3fd60dd02e82a775f8e15329fe")).flags), ["ios_only_feature"]);
 }
 
 async function testPlatformFilteringUsesRelevantRcKeys() {
@@ -223,10 +180,8 @@ async function testPlatformFilteringUsesRelevantRcKeys() {
   );
 
   assert.equal(summary.matchedPages, 1);
-  assert.equal(notion.updates.length, 1);
-  assert.equal(notion.updates[0].id, "4779ade87de0d0bc384dba99e650012d");
-  assert.equal(notion.updates[0].properties["iOS Release Status"], undefined);
-  assert.ok(notion.updates[0].properties["Last Production Sync"]);
+  assert.equal(notion.state.rows.length, 1);
+  assert.ok(await notion.evidence("4779ade87de0d0bc384dba99e650012d"));
 }
 
 function oneItem() {
@@ -241,7 +196,7 @@ async function testFailedReadsNeverClaimFreshness() {
     assert.deepEqual(summary.errors, ["Remote Config read failed: Firebase 403"]);
     assert.equal(summary.updatedPages, 0);
     assert.equal(notion.queries, 0);
-    assert.deepEqual(notion.updates, []);
+    assert.equal(notion.state.rows.length, 0);
   }
 }
 
@@ -254,7 +209,7 @@ async function testMissingCredentialsAndMalformedTemplates() {
     assert.match(summary.errors.join(" "), /invalid Remote Config template/);
   }
   assert.equal(notion.queries, 0);
-  assert.deepEqual(notion.updates, []);
+  assert.equal(notion.state.rows.length, 0);
 }
 
 async function testLiveUploadWithNothingToObserveIsNoOp() {
@@ -266,7 +221,7 @@ async function testLiveUploadWithNothingToObserveIsNoOp() {
     assert.equal(summary.updatedPages, 0);
   }
   assert.equal(notion.queries, 0);
-  assert.deepEqual(notion.updates, []);
+  assert.equal(notion.state.rows.length, 0);
 }
 
 async function testNotionReadFailureIsReported() {
@@ -275,7 +230,7 @@ async function testNotionReadFailureIsReported() {
   const summary = await runSync(baseConfig(), { notion, firebase: new FakeFirebase({}) });
   assert.deepEqual(summary.errors, ["Work Items read failed: Notion 502"]);
   assert.equal(summary.updatedPages, 0);
-  assert.deepEqual(notion.updates, []);
+  assert.equal(notion.state.rows.length, 0);
 }
 
 async function testPageFailureDoesNotDiscardOtherUpdates() {
@@ -283,10 +238,10 @@ async function testPageFailureDoesNotDiscardOtherUpdates() {
     oneItem(),
     page({ id: "87dd7afbfdcedc163f2c2b82f02e0a4e", title: "Other feature", productId: cipProductId, iosKey: "flag" }),
   ]);
-  const update = notion.updatePage.bind(notion);
-  notion.updatePage = async (id, properties) => {
-    if (id === "2b736a3fd60dd02e82a775f8e15329fe") throw new Error("Notion 502");
-    return update(id, properties);
+  const request = notion.request.bind(notion);
+  notion.request = async (path, options = {}) => {
+    if (options.method === "POST" && path === "/pages" && options.body.properties["Work Item"].relation[0].id === "2b736a3fd60dd02e82a775f8e15329fe") throw new Error("Notion 502");
+    return request(path, options);
   };
   const summary = await runSync(baseConfig(), { notion, firebase: new FakeFirebase({}) });
   assert.equal(summary.matchedPages, 2);
@@ -294,7 +249,8 @@ async function testPageFailureDoesNotDiscardOtherUpdates() {
   assert.equal(summary.remoteConfigChecked, 2);
   assert.deepEqual(summary.errors, ["Work Item 2b736a3fd60dd02e82a775f8e15329fe update failed: Notion 502"]);
   assert.deepEqual(summary.items.map(item => item.updated), [false, true]);
-  assert.equal(notion.updates[0].id, "87dd7afbfdcedc163f2c2b82f02e0a4e");
+  assert.equal(notion.state.rows.length, 1);
+  assert.ok(await notion.evidence("87dd7afbfdcedc163f2c2b82f02e0a4e"));
 }
 
 async function testCommandExitStatusAndOutputs() {
@@ -352,7 +308,7 @@ async function testDryRunDoesNotUpdate() {
 
   assert.equal(summary.matchedPages, 1);
   assert.equal(summary.updatedPages, 0);
-  assert.equal(notion.updates.length, 0);
+  assert.equal(notion.state.rows.length, 0);
 }
 
 async function testNotionRetriesServerErrorsOnly() {
@@ -371,9 +327,6 @@ async function run() {
   await testProductSlugResolvesPageId();
   await testSyncWritesExactRcValues();
   await testSyncWritesNoPlatformKeyForBlankRcKeys();
-  await testProductionStatusTargetsPlatform();
-  await testAndroidReleaseStatusTargetsPlatform();
-  await testBackendDoesNotWriteStatusOrEvidence();
   await testPlatformFilteringUsesRelevantRcKeys();
   await testDryRunDoesNotUpdate();
   await testFailedReadsNeverClaimFreshness();
@@ -395,7 +348,6 @@ run().catch((error) => {
  const template={parameterGroups:{features:{parameters:{export:{defaultValue:{value:'false'},conditionalValues:{enterprise:{value:'true'}}}}}},conditions:[{name:'enterprise',expression:"app.id == 'enterprise'"}]};
  assert.equal(remoteConfigValue(template,'export'),'false');
  const item={iosRcKey:'',webRcKey:'export',androidRcKey:'',};
- const properties=buildPageProperties({item,template,config:{firebaseProjectId:'site-audit-pro',platform:'all'},syncedAt:'2026-09-11T12:00:00Z'});
  const evidence=remoteConfigEvidence(item,template,{firebaseProjectId:'site-audit-pro',platform:'all'},'2026-09-11T12:00:00Z');assert.equal(evidence.flags.export.conditions[0].expression,"app.id == 'enterprise'");assert.equal(evidence.project,'site-audit-pro');
- assert.equal(buildPageProperties({item:{...item},template,config:{platform:'all'},syncedAt:''})['Remote Config Evidence'],undefined);
+ assert.equal(observedValues(item,template).web,'false');
 }

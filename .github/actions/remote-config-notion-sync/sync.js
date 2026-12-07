@@ -15,11 +15,6 @@ const PRODUCT_PAGE_IDS = {
   siteauditpro: "30c06908-3a03-80d0-9845-fe97daa54c31",
 };
 const NO_PLATFORM_KEY_VALUE = "no platform key";
-const REMOTE_CONFIG_VALUE_PROPERTIES = new Set([
-  "iOS Prod RC Value",
-  "Web Prod RC Value",
-  "Android Prod RC Value",
-]);
 
 
 class HttpError extends Error {
@@ -65,20 +60,6 @@ function textFromRichText(property) {
 
 function relationIds(property) {
   return Array.isArray(property?.relation) ? property.relation.map((item) => normalizePageId(item.id)) : [];
-}
-
-function notionRichText(value) {
-  const text = String(value || "");
-  return text ? { rich_text: [{ type: "text", text: { content: text.slice(0, 2000) } }] } : { rich_text: [] };
-}
-
-function notionSelect(value) {
-  const name = String(value || "").trim();
-  return name ? { select: { name } } : { select: null };
-}
-
-function notionDate(value) {
-  return { date: { start: value } };
 }
 
 function base64Url(input) {
@@ -233,10 +214,6 @@ class NotionClient {
   queryDataSource(dataSourceId, body) {
     return this.request(`/data_sources/${dataSourceId}/query`, { method: "POST", body });
   }
-
-  updatePage(pageId, properties) {
-    return this.request(`/pages/${pageId}`, { method: "PATCH", body: { properties } });
-  }
 }
 
 async function listLaunchHubItems(notion, dataSourceId) {
@@ -302,18 +279,13 @@ function itemMatchesPlatform(item, platform) {
   }
 }
 
-function buildPageProperties({ item, template, config, syncedAt }) {
-  const properties = {};
-
-  if (template) {
-    properties["Last Production Sync"] = syncedAt;
-    properties["iOS Prod RC Value"] = productionRcValue(template, item.iosRcKey);
-    properties["Web Prod RC Value"] = productionRcValue(template, item.webRcKey);
-    properties["Android Prod RC Value"] = productionRcValue(template, item.androidRcKey);
-
-  }
-
-  return properties;
+// Values for the job summary only. The release check reads the evidence row, not Work Item properties.
+function observedValues(item, template) {
+  return {
+    ios: productionRcValue(template, item.iosRcKey),
+    web: productionRcValue(template, item.webRcKey),
+    android: productionRcValue(template, item.androidRcKey),
+  };
 }
 
 function remoteConfigEvidence(item,template,config,syncedAt) {
@@ -323,20 +295,6 @@ function remoteConfigEvidence(item,template,config,syncedAt) {
     flags[key]={default:remoteConfigValue(template,key),conditions:Object.entries(parameter?.conditionalValues||{}).map(([name,value])=>({name,expression:(template.conditions||[]).find(c=>c.name===name)?.expression??'',value:value.value??'useInAppDefault'})).sort((a,b)=>a.name.localeCompare(b.name))};
   }
   return {version:1,project:config.firebaseProjectId,checkedAt:syncedAt,source:`https://console.firebase.google.com/project/${config.firebaseProjectId}/config`,flags};
-}
-
-function toNotionProperties(rawProperties) {
-  const properties = {};
-  for (const [key, value] of Object.entries(rawProperties)) {
-    if (key === "Last Production Sync") {
-      properties[key] = notionDate(value);
-    } else if (REMOTE_CONFIG_VALUE_PROPERTIES.has(key)) {
-      properties[key] = notionSelect(value);
-    } else {
-      properties[key] = notionRichText(value);
-    }
-  }
-  return properties;
 }
 
 async function runSync(config, clients) {
@@ -401,7 +359,7 @@ async function runSync(config, clients) {
   summary.matchedPages = items.length;
 
   for (const item of items) {
-    const properties = buildPageProperties({ item, template, config, syncedAt });
+    const values = template ? observedValues(item, template) : {};
     if (template && item.iosRcKey) summary.remoteConfigChecked += 1;
     if (template && item.webRcKey) summary.remoteConfigChecked += 1;
     if (template && item.androidRcKey) summary.remoteConfigChecked += 1;
@@ -411,16 +369,15 @@ async function runSync(config, clients) {
       iosRcKey: item.iosRcKey,
       webRcKey: item.webRcKey,
       androidRcKey: item.androidRcKey,
-      iosValue: properties["iOS Prod RC Value"] || "",
-      webValue: properties["Web Prod RC Value"] || "",
-      androidValue: properties["Android Prod RC Value"] || "",
-      updated: Object.keys(properties).length > 0,
+      iosValue: values.ios || "",
+      webValue: values.web || "",
+      androidValue: values.android || "",
+      updated: Boolean(template),
     });
 
-    if (!config.dryRun && Object.keys(properties).length > 0) {
+    if (!config.dryRun && template) {
       try {
         await writeState((path,method='GET',body)=>clients.notion.request(path,{method,body}),item.id,'remote-config',remoteConfigEvidence(item,template,config,syncedAt),item.title);
-        await clients.notion.updatePage(item.id, toNotionProperties(properties));
         summary.updatedPages += 1;
       } catch (error) {
         summary.items[summary.items.length - 1].updated = false;
@@ -560,7 +517,7 @@ module.exports = {
   remoteConfigEvidence,
   FirebaseRemoteConfigClient,
   NotionClient,
-  buildPageProperties,
+  observedValues,
   buildSummaryMarkdown,
   createServiceAccountJwt,
   extractWorkItem,
@@ -569,5 +526,4 @@ module.exports = {
   remoteConfigValue,
   resolveProductPageId,
   runSync,
-  toNotionProperties,
 };
