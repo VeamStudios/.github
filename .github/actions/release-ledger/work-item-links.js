@@ -47,7 +47,8 @@ function parseWorkItemLinks(input) {
       continue;
     }
 
-    if (/^\s*#{1,6}\s+/.test(line)) {
+    // Headings and HTML comments (such as an agent's PR body markers) end the list.
+    if (/^\s*(?:#{1,6}\s+|<!--)/.test(line)) {
       inWorkItemsList = false;
       continue;
     }
