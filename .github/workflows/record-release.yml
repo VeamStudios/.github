@@ -59,7 +59,7 @@ permissions:
   contents: read
 jobs:
   record:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.UBUNTU_RUNNER || 'ubuntu-26.04' }}
     # Replaces the shared ledger lock: overlapping recordings of one release could
     # otherwise both create its row. GitHub releases the group if a run is cancelled.
     concurrency:
