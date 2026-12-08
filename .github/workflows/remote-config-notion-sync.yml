@@ -67,7 +67,7 @@ jobs:
   sync:
     name: Remote Config → Notion Sync
     if: ${{ inputs.github_environment == '' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.UBUNTU_RUNNER || 'ubuntu-26.04' }}
     steps:
       - name: Remote Config → Notion Sync
         uses: VeamStudios/.github/.github/actions/remote-config-notion-sync@main
@@ -86,7 +86,7 @@ jobs:
   sync-with-environment:
     name: Remote Config → Notion Sync (${{ inputs.github_environment }})
     if: ${{ inputs.github_environment != '' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.UBUNTU_RUNNER || 'ubuntu-26.04' }}
     environment: ${{ inputs.github_environment }}
     steps:
       - name: Remote Config → Notion Sync

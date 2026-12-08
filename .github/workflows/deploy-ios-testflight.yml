@@ -75,6 +75,11 @@ on:
         required: false
         default: ""
         type: string
+      cancel_in_progress:
+        description: "Cancel a running deploy of the same configuration and ref. Pass false for production uploads so a second run waits."
+        required: false
+        default: true
+        type: boolean
     secrets:
       BOT_RELEASE_PRIVATE_KEY:
         required: true
@@ -119,7 +124,7 @@ on:
 jobs:
   preflight:
     name: Preflight Deploy Validation
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.UBUNTU_RUNNER || 'ubuntu-26.04' }}
     steps:
       - name: Mint GitHub App token
         id: app_token
@@ -187,7 +192,7 @@ jobs:
     environment: ${{ inputs.environment_name }}
     concurrency:
       group: ios-deploy-${{ github.repository }}-${{ inputs.configuration }}-${{ github.ref_name }}
-      cancel-in-progress: true
+      cancel-in-progress: ${{ inputs.cancel_in_progress }}
     outputs:
       version: ${{ steps.extract_version.outputs.version }}
       marketing_version: ${{ steps.extract_version.outputs.marketing_version }}
@@ -289,10 +294,27 @@ jobs:
           echo "machine github.com login 'Release Bot' password ${{ steps.app_token.outputs.token }}" > ~/.netrc
           chmod 600 ~/.netrc
 
-      - name: Deploy to TestFlight
+      # Apps whose Fastfile has an upload_build lane build first and upload last, so nothing
+      # in this job can fail after the build reaches App Store Connect. Older commits (an
+      # approved beta from before the lane existed) keep the single build-and-upload step.
+      - name: Detect upload-last support
+        id: upload_mode
+        run: |
+          if grep -qE '^[[:space:]]*lane :upload_build([[:space:]]|$)' fastlane/Fastfile; then
+            echo "split=true" >> "$GITHUB_OUTPUT"
+            echo "Fastfile has upload_build: building first, uploading last."
+          else
+            echo "split=false" >> "$GITHUB_OUTPUT"
+            echo "Fastfile has no upload_build lane: building and uploading in one step."
+          fi
+
+      - name: Build for TestFlight
         shell: bash
         run: |
           COMMAND=(bundle exec fastlane build_and_deploy "configuration:${{ inputs.configuration }}")
+          if [ "${{ steps.upload_mode.outputs.split }}" = "true" ]; then
+            COMMAND+=("skip_upload:true")
+          fi
           if [ -n "${{ inputs.build_number_override }}" ]; then
             COMMAND+=("build_number:${{ inputs.build_number_override }}")
           fi
@@ -391,3 +413,13 @@ jobs:
           path: ./fastlane/builds/release-manifest.json
           retention-days: 30
           if-no-files-found: error
+
+      # Last on purpose: every step above can be re-run safely, and nothing runs after this.
+      - name: Upload to TestFlight
+        if: steps.upload_mode.outputs.split == 'true'
+        shell: bash
+        run: bundle exec fastlane upload_build "configuration:${{ inputs.configuration }}" "ipa:${{ inputs.ipa_path }}"
+        env:
+          CI: true
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
