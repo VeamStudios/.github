@@ -56,7 +56,7 @@ on:
         default: true
         type: boolean
       upload_cloud_archive:
-        description: "Upload cloud archive artifact for release"
+        description: "Upload the <configuration>.xcarchive artifact for release"
         required: false
         default: false
         type: boolean
@@ -256,7 +256,7 @@ jobs:
 
           CLOUD_ARCHIVE_NAME=""
           if [ "${{ inputs.upload_cloud_archive }}" = "true" ]; then
-            CLOUD_ARCHIVE_NAME="cloud-release-artifacts-${WORKFLOW_RUN_ID}-${WORKFLOW_RUN_ATTEMPT}"
+            CLOUD_ARCHIVE_NAME="${{ inputs.configuration }}-release-artifacts-${WORKFLOW_RUN_ID}-${WORKFLOW_RUN_ATTEMPT}"
           fi
 
           RELEASE_MANIFEST_NAME=""
@@ -372,13 +372,13 @@ jobs:
           manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="ascii")
           PY
 
-      - name: Upload cloud archive for release
+      - name: Upload archive for release
         if: inputs.upload_cloud_archive
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.artifact_metadata.outputs.cloud_archive_name }}
           path: |
-            ./fastlane/builds/cloud.xcarchive
+            ./fastlane/builds/${{ inputs.configuration }}.xcarchive
             ./fastlane/builds/release-manifest.json
           retention-days: 30
           if-no-files-found: error
