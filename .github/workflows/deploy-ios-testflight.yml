@@ -418,8 +418,10 @@ jobs:
       - name: Upload to TestFlight
         if: steps.upload_mode.outputs.split == 'true'
         shell: bash
-        run: bundle exec fastlane upload_build "configuration:${{ inputs.configuration }}" "ipa:${{ inputs.ipa_path }}"
+        run: bundle exec fastlane upload_build "configuration:$DEPLOY_CONFIGURATION" "ipa:$IPA_PATH"
         env:
           CI: true
+          DEPLOY_CONFIGURATION: ${{ inputs.configuration }}
+          IPA_PATH: ${{ inputs.ipa_path }}
           APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
           APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
