@@ -143,3 +143,20 @@ test('website page content needs no changelog entry, app repos still do',async()
   }
  }finally{process.chdir(cwd);fs.rmSync(dir,{recursive:true,force:true})}
 });
+test('a version recorded with its build finds the marketing-version section and keeps its own key',async()=>{
+  const cwd=process.cwd(),dir=fs.mkdtempSync(path.join(os.tmpdir(),'changelog-build-'));
+  try {
+    process.chdir(dir);const git=(...args)=>execFileSync('git',args,{encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
+    git('init');git('config','user.name','Test');git('config','user.email','test@example.com');
+    fs.writeFileSync('CHANGELOG.md','## 10.9.3\n### Fixed\n- Faster sync.\n\n## 10.9.2\n### Fixed\n- Old fix.\n');git('add','.');git('commit','-m','release');
+    const repo='VeamStudios/Test',shipped=git('rev-parse','HEAD'),missing=/no customer notes under ## /;
+    const manifest=(version,build)=>buildManifest({repo,product:'Site Audit Pro',target:'ios-enterprise',version,build,commit:shipped,event:'release',source:'https://github.com/run'},async()=>{throw Error('GitHub down')},undefined,null);
+    const one=await manifest('v10.9.3-1','1'),two=await manifest('v10.9.3-2','2');
+    assert.equal(one.key,`${repo}/ios-enterprise/release/v10.9.3-1`);assert.equal(two.key,`${repo}/ios-enterprise/release/v10.9.3-2`);
+    for(const m of [one,two]){assert.match(m.completeChangelog,/Faster sync/);assert.doesNotMatch(m.completeChangelog,/Old fix/);assert.ok(!m.issues.some(i=>missing.test(i)))}
+    assert.equal(one.version,'v10.9.3-1');assert.equal(one.changes[0].sourceVersion,'10.9.3-1');
+    // Only a suffix that is the recorded build is dropped.
+    for(const [version,build] of [['v10.9.3-2','1'],['v10.9.3-1','']]){const m=await manifest(version,build);assert.ok(m.issues.includes(`CHANGELOG.md at the shipped commit has no customer notes under ## ${version.slice(1)}.`))}
+    assert.match((await manifest('v10.9.3','1')).completeChangelog,/Faster sync/);
+  }finally{process.chdir(cwd);fs.rmSync(dir,{recursive:true,force:true})}
+});

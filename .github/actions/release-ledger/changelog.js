@@ -132,11 +132,17 @@ async function provenance(config,gh,sha,baseline,notion,website) {
 }
 // What is announced is exactly the shipped build's `## x.y.z` section: CUSTOMER_HEADINGS
 // are for customers (the website uses the same entries); every other heading is internal.
+// A release recorded as `x.y.z-<build>` (iOS Enterprise) keeps its notes under `## x.y.z`:
+// only the section lookup drops the build, the release key and version keep it.
+function sectionVersion(config) {
+  const version=config.version.replace(/^v/,''),suffix=config.build?`-${config.build}`:'';
+  return suffix&&version.endsWith(suffix)&&/^\d+\.\d+\.\d+$/.test(version.slice(0,-suffix.length))?version.slice(0,-suffix.length):version;
+}
 function sectionChanges(config,raw,contexts) {
   const {hash}=require('./record'),{clean,CUSTOMER_HEADINGS}=require('./customer-notes');
-  const version=config.version.replace(/^v/,'');
+  const version=config.version.replace(/^v/,''),section=sectionVersion(config);
   const seen=new Map();
-  return parseChangelog(raw.replace(/<!--[^]*?-->/g,'')).filter(e=>e.version===version).map(entry=>{
+  return parseChangelog(raw.replace(/<!--[^]*?-->/g,'')).filter(e=>e.version===section).map(entry=>{
     const customer=CUSTOMER_HEADINGS.includes(entry.heading),summary=customer?clean(entry.summary):entry.summary.trim();
     const sources=contexts.filter(x=>entry.prRefs.some(p=>p.repository===config.repo&&p.number===x.pr.number));
     const sourcePrs=sources.map(x=>x.pr.number).sort((a,b)=>a-b),review=sources.find(x=>x.approved);
@@ -157,7 +163,7 @@ async function buildChangelogManifest(config,gh,baseline,notion) {
   }
   const raw=supplement?Buffer.from(supplement.content,'base64').toString('utf8'):readChangelog(sha,git);
   const changes=website?[]:sectionChanges(config,raw,info.contexts);
-  if(!website&&!changes.some(c=>c.kind!=='internal'))issues.push(`CHANGELOG.md at the shipped commit has no customer notes under ## ${config.version.replace(/^v/,'')}.`);
+  if(!website&&!changes.some(c=>c.kind!=='internal'))issues.push(`CHANGELOG.md at the shipped commit has no customer notes under ## ${sectionVersion(config)}.`);
   if(info.validBaseline&&website)changes.push(...websiteChanges(config,baseline,sha,info.contexts,info.syncs,git));
   // A release PR usually writes the notes; a PR a note cites needs no entry of its own.
   const cited=new Set(changes.filter(c=>c.kind!=='internal').flatMap(c=>c.sourcePrs));
